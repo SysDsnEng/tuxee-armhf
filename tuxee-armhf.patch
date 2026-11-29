@@ -1,0 +1,29 @@
+diff --git a/internal/files/worker.go b/internal/files/worker.go
+index c1230f3..fc801d6 100644
+--- a/internal/files/worker.go
++++ b/internal/files/worker.go
+@@ -394,8 +394,12 @@ func execute(ctx context.Context, r Request, body io.Reader) (Response, *os.File
+ func metadata(path string, info os.FileInfo) Entry {
+ 	stat := info.Sys().(*syscall.Stat_t)
+ 	value := Entry{Name: filepath.Base(path), Path: path, Directory: info.IsDir(), Symlink: info.Mode()&os.ModeSymlink != 0, Size: info.Size(), Mode: fmt.Sprintf("%04o", stat.Mode&07777), UID: stat.Uid, GID: stat.Gid, Modified: info.ModTime()}
+-	value.Accessed = time.Unix(stat.Atim.Sec, stat.Atim.Nsec)
+-	value.Changed = time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)
++	// value.Accessed = time.Unix(stat.Atim.Sec, stat.Atim.Nsec)
++	// value.Changed = time.Unix(stat.Ctim.Sec, stat.Ctim.Nsec)
++
++        value.Accessed = time.Unix(int64(stat.Atim.Sec), int64(stat.Atim.Nsec))
++        value.Changed = time.Unix(int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec))
++
+ 	if value.Symlink {
+ 		value.Link, _ = os.Readlink(path)
+ 		if target, err := os.Stat(path); err == nil {
+diff --git a/internal/keeper/native/Makefile b/internal/keeper/native/Makefile
+index b820324..82d355a 100644
+--- a/internal/keeper/native/Makefile
++++ b/internal/keeper/native/Makefile
+@@ -1,4 +1,4 @@
+-CC = musl-gcc
++CC = arm-linux-musleabihf-gcc
+ CFLAGS = -std=c11 -Os -flto -Wall -Wextra -Werror -Wformat=2 -Wconversion -Wshadow -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections
+ LDFLAGS = -Wl,--gc-sections,-z,relro,-z,now -s
+ 
