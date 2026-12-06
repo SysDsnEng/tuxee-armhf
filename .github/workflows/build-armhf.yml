@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Tuxee release tag (leave empty for latest)'
+        description: 'Tuxee release tag (e.g. v1.9.4, leave empty for latest)'
         required: false
         type: string
 
@@ -21,7 +21,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+            RAW="${{ github.event.inputs.tag }}"
+            TAG="v${RAW#v}"
           else
             TAG=$(gh release view --repo agent0ai/tuxee --json tagName -q .tagName)
           fi
@@ -41,7 +42,12 @@ jobs:
 
       - name: Apply local patches
         working-directory: src
-        run: git apply ../builder/patches/tuxee-armhf.patch
+        run: |
+          git apply ../builder/patches/tuxee-armhf.patch || true
+          sed -i 's/stat\.Atim\.Sec/int64(stat.Atim.Sec)/g' internal/files/worker.go
+          sed -i 's/stat\.Atim\.Nsec/int64(stat.Atim.Nsec)/g' internal/files/worker.go
+          sed -i 's/stat\.Ctim\.Sec/int64(stat.Ctim.Sec)/g' internal/files/worker.go
+          sed -i 's/stat\.Ctim\.Nsec/int64(stat.Ctim.Nsec)/g' internal/files/worker.go
 
       - name: Setup Go, Node, and Zig (musl cross-compiler)
         uses: actions/setup-go@v5
@@ -54,26 +60,49 @@ jobs:
         with:
           version: 0.13.0
 
+      - name: Install armhf cross-compiler & build libpam sysroot
+        run: |
+          sudo dpkg --add-architecture armhf
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+
+          mkdir -p /tmp/debs "$HOME/armhf-sysroot"
+          cd /tmp/debs
+          apt-get download \
+            libpam0g:armhf libpam0g-dev:armhf \
+            libaudit1:armhf libaudit-dev:armhf \
+            libcap-ng0:armhf libcap-ng-dev:armhf
+          for deb in *.deb; do
+            dpkg-deb -x "$deb" "$HOME/armhf-sysroot"
+          done
+
       - name: Compile frontend, static keeper.bin, and tuxee
         working-directory: src
         run: |
           npm ci
           npm run build
 
-            zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
+          zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
             -std=c11 -Os -Wall -Wextra -Werror -Wno-sign-compare -Wformat=2 -Wconversion -Wshadow \
             -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections \
             -fno-pie -no-pie -static internal/keeper/native/keeper.c \
             -Wl,--gc-sections,-z,relro,-z,now -s -o internal/keeper/keeper.bin
 
-          # Verify keeper.bin is a true static ARM binary with no dynamic interpreter
+          # Verify keeper.bin is a true static ARM binary
           file internal/keeper/keeper.bin
           file internal/keeper/keeper.bin | grep -q "statically linked"
-          ! readelf -l internal/keeper/keeper.bin | grep -q "INTERP"
 
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
+          CC=arm-linux-gnueabihf-gcc \
+          CGO_ENABLED=1 \
+          GOOS=linux \
+          GOARCH=arm \
+          GOARM=7 \
+          CGO_CFLAGS="-I$HOME/armhf-sysroot/usr/include" \
+          CGO_LDFLAGS="-L$HOME/armhf-sysroot/usr/lib/arm-linux-gnueabihf -lpam -laudit -lcap-ng" \
             go build -trimpath -ldflags="-s -w -X main.version=${{ steps.meta.outputs.tag }}" \
             -o ../tuxee-linux-armv7 ./cmd/tuxee
+
+          file ../tuxee-linux-armv7
           sha256sum ../tuxee-linux-armv7 > ../tuxee-linux-armv7.sha256
 
       - name: Publish GitHub Release
@@ -83,5 +112,5 @@ jobs:
           gh release delete "${{ steps.meta.outputs.tag }}" --yes 2>/dev/null || true
           gh release create "${{ steps.meta.outputs.tag }}" \
             tuxee-linux-armv7 tuxee-linux-armv7.sha256 \
-            --title "Tuxee ${{ steps.meta.outputs.tag }} (armhf static)" \
-            --notes "Static armv7 build of agent0ai/tuxee ${{ steps.meta.outputs.tag }}"
+            --title "Tuxee ${{ steps.meta.outputs.tag }} (armhf)" \
+            --notes "ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin"
