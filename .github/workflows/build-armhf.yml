@@ -1,5 +1,6 @@
 name: Build Tuxee armhf (RPi 2B)
 
+# Trigger manually from the GitHub Actions tab
 on:
   workflow_dispatch:
     inputs:
@@ -8,31 +9,61 @@ on:
         required: false
         type: string
 
+# Required so the workflow can create a GitHub Release and upload binaries
 permissions:
   contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Use Debian Trixie to match your Raspberry Pi 2B OS (glibc, libpam, and t64 ABI)
+    container: debian:trixie
+
     steps:
+      # 1. Install cross-compilers, build utilities, and extract 32-bit armhf PAM libraries
+      - name: Install build tools & armhf PAM sysroot
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git jq xz-utils file \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+
+          # Enable armhf multiarch and download required .deb packages into a clean sysroot
+          dpkg --add-architecture armhf
+          apt-get update
+          mkdir -p /tmp/debs /root/armhf-sysroot
+          cd /tmp/debs
+          apt-get download \
+            libpam0g:armhf libpam0g-dev:armhf \
+            libaudit1:armhf libaudit-dev:armhf \
+            libcap-ng0:armhf libcap-ng-dev:armhf
+          for deb in *.deb; do
+            dpkg-deb -x "$deb" /root/armhf-sysroot
+          done
+
+      # 2. Determine which upstream Tuxee tag to build (normalizes "1.9.4" -> "v1.9.4")
       - name: Resolve Tuxee tag
         id: meta
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             RAW="${{ github.event.inputs.tag }}"
             TAG="v${RAW#v}"
           else
-            TAG=$(gh release view --repo agent0ai/tuxee --json tagName -q .tagName)
+            # Fetch the highest semantic version tag directly from upstream Git
+            TAG=$(git ls-remote --tags --refs --sort=-v:refname https://github.com \
+
+              | head -n1 | sed 's/.*\///')
           fi
+          echo "Resolved tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
+      # 3. Check out your builder repository
       - name: Checkout patch repo
         uses: actions/checkout@v4
         with:
           path: builder
 
+      # 4. Check out the exact upstream Tuxee release tag
       - name: Checkout upstream Tuxee
         uses: actions/checkout@v4
         with:
@@ -40,16 +71,17 @@ jobs:
           ref: ${{ steps.meta.outputs.tag }}
           path: src
 
-      - name: Apply local patches
+      # 5. Patch 32-bit int32 stat timestamps to int64 for 32-bit ARM compilation
+      - name: Apply 32-bit time fix
         working-directory: src
         run: |
-          git apply ../builder/patches/tuxee-armhf.patch || true
           sed -i 's/stat\.Atim\.Sec/int64(stat.Atim.Sec)/g' internal/files/worker.go
           sed -i 's/stat\.Atim\.Nsec/int64(stat.Atim.Nsec)/g' internal/files/worker.go
           sed -i 's/stat\.Ctim\.Sec/int64(stat.Ctim.Sec)/g' internal/files/worker.go
           sed -i 's/stat\.Ctim\.Nsec/int64(stat.Ctim.Nsec)/g' internal/files/worker.go
 
-      - name: Setup Go, Node, and Zig (musl cross-compiler)
+      # 6. Install Go (matching src/go.mod), Node.js, and Zig (bundled musl C compiler)
+      - name: Setup Go, Node, and Zig
         uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
@@ -60,57 +92,52 @@ jobs:
         with:
           version: 0.13.0
 
-      - name: Install armhf cross-compiler & build libpam sysroot
-        run: |
-          sudo dpkg --add-architecture armhf
-          sudo apt-get update
-          sudo apt-get install -y gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
-
-          mkdir -p /tmp/debs "$HOME/armhf-sysroot"
-          cd /tmp/debs
-          apt-get download \
-            libpam0g:armhf libpam0g-dev:armhf \
-            libaudit1:armhf libaudit-dev:armhf \
-            libcap-ng0:armhf libcap-ng-dev:armhf
-          for deb in *.deb; do
-            dpkg-deb -x "$deb" "$HOME/armhf-sysroot"
-          done
-
+      # 7. Build web assets, static musl keeper.bin, and the versioned Tuxee armhf binary
       - name: Compile frontend, static keeper.bin, and tuxee
         working-directory: src
         run: |
+          # Build embedded web frontend
           npm ci
           npm run build
 
+          # Compile keeper.bin statically with Zig's musl libc for RPi 2B v1.2 (Cortex-A53, 32-bit armhf)
+          # -Wno-sign-compare prevents musl's CMSG_NXTHDR macro from tripping -Werror under Clang
           zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
             -std=c11 -Os -Wall -Wextra -Werror -Wno-sign-compare -Wformat=2 -Wconversion -Wshadow \
             -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections \
             -fno-pie -no-pie -static internal/keeper/native/keeper.c \
             -Wl,--gc-sections,-z,relro,-z,now -s -o internal/keeper/keeper.bin
 
-          # Verify keeper.bin is a true static ARM binary
+          # Verify keeper.bin is a true 100% static 32-bit ARM binary
           file internal/keeper/keeper.bin
           file internal/keeper/keeper.bin | grep -q "statically linked"
 
+          # Output filename includes the exact release tag (e.g., tuxee-v1.9.4-linux-armv7)
+          OUT="tuxee-${{ steps.meta.outputs.tag }}-linux-armv7"
+
+          # Cross-compile Tuxee with CGO enabled, linking against the Debian Trixie armhf PAM sysroot
           CC=arm-linux-gnueabihf-gcc \
           CGO_ENABLED=1 \
           GOOS=linux \
           GOARCH=arm \
           GOARM=7 \
-          CGO_CFLAGS="-I$HOME/armhf-sysroot/usr/include" \
-          CGO_LDFLAGS="-L$HOME/armhf-sysroot/usr/lib/arm-linux-gnueabihf -lpam -laudit -lcap-ng" \
+          CGO_CFLAGS="-I/root/armhf-sysroot/usr/include" \
+          CGO_LDFLAGS="-L/root/armhf-sysroot/usr/lib/arm-linux-gnueabihf -lpam -laudit -lcap-ng" \
             go build -trimpath -ldflags="-s -w -X main.version=${{ steps.meta.outputs.tag }}" \
-            -o ../tuxee-linux-armv7 ./cmd/tuxee
+            -o "../${OUT}" ./cmd/tuxee
 
-          file ../tuxee-linux-armv7
-          sha256sum ../tuxee-linux-armv7 > ../tuxee-linux-armv7.sha256
+          # Verify target architecture, embedded version string, and generate SHA-256 checksum
+          file "../${OUT}"
+          go version -m "../${OUT}" | grep main.version
+          (cd .. && sha256sum "${OUT}" > "${OUT}.sha256")
 
+      # 8. Publish the versioned binary and checksum to GitHub Releases
       - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete "${{ steps.meta.outputs.tag }}" --yes 2>/dev/null || true
-          gh release create "${{ steps.meta.outputs.tag }}" \
-            tuxee-linux-armv7 tuxee-linux-armv7.sha256 \
-            --title "Tuxee ${{ steps.meta.outputs.tag }} (armhf)" \
-            --notes "ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin"
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Tuxee ${{ steps.meta.outputs.tag }} (armhf)
+          body: ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin
+          files: |
+            tuxee-${{ steps.meta.outputs.tag }}-linux-armv7
+            tuxee-${{ steps.meta.outputs.tag }}-linux-armv7.sha256
