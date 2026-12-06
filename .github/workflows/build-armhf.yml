@@ -1,4 +1,4 @@
-name: Build Tuxee armhf
+name: Build Tuxee armhf (RPi 2B)
 
 on:
   workflow_dispatch:
@@ -17,11 +17,13 @@ jobs:
     steps:
       - name: Resolve Tuxee tag
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
           else
-            TAG=$(curl -fsSL https://github.com | jq -r .tag_name)
+            TAG=$(gh release view --repo agent0ai/tuxee --json tagName -q .tagName)
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -41,27 +43,34 @@ jobs:
         working-directory: src
         run: git apply ../builder/patches/tuxee-armhf.patch
 
-      - name: Setup Go and Node
+      - name: Setup Go, Node, and Zig (musl cross-compiler)
         uses: actions/setup-go@v5
         with:
           go-version-file: src/go.mod
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-
-      - name: Install musl armhf toolchain
-        run: curl -fsSL https://musl.cc | tar -xz -C /tmp
+      - uses: mlugg/setup-zig@v1
+        with:
+          version: 0.13.0
 
       - name: Compile frontend, static keeper.bin, and tuxee
         working-directory: src
         run: |
           npm ci
           npm run build
-          /tmp/arm-linux-musleabihf-cross/bin/arm-linux-musleabihf-gcc \
+
+          zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
             -std=c11 -Os -Wall -Wextra -Werror -Wformat=2 -Wconversion -Wshadow \
             -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections \
             -fno-pie -no-pie -static internal/keeper/native/keeper.c \
             -Wl,--gc-sections,-z,relro,-z,now -s -o internal/keeper/keeper.bin
+
+          # Verify keeper.bin is a true static ARM binary with no dynamic interpreter
+          file internal/keeper/keeper.bin
+          file internal/keeper/keeper.bin | grep -q "statically linked"
+          ! readelf -l internal/keeper/keeper.bin | grep -q "INTERP"
+
           CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
             go build -trimpath -ldflags="-s -w -X main.version=${{ steps.meta.outputs.tag }}" \
             -o ../tuxee-linux-armv7 ./cmd/tuxee
