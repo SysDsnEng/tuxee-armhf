@@ -20,12 +20,12 @@ jobs:
     container: debian:trixie
 
     steps:
-      # 1. Install cross-compilers, build utilities, and extract 32-bit armhf PAM libraries
-      - name: Install build tools & armhf PAM sysroot
+      # 1. Install cross-compilers, GitHub CLI, and extract 32-bit armhf PAM libraries
+      - name: Install build tools, gh CLI & armhf PAM sysroot
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates curl git jq xz-utils file \
+            ca-certificates curl git jq xz-utils file gh \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
 
           # Enable armhf multiarch and download required .deb packages into a clean sysroot
@@ -44,26 +44,20 @@ jobs:
       # 2. Determine which upstream Tuxee tag to build (normalizes "1.9.4" -> "v1.9.4")
       - name: Resolve Tuxee tag
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             RAW="${{ github.event.inputs.tag }}"
             TAG="v${RAW#v}"
           else
-            # Fetch the highest semantic version tag directly from upstream Git
-            TAG=$(git ls-remote --tags --refs --sort=-v:refname https://github.com \
-
-              | head -n1 | sed 's/.*\///')
+            # Fetch the latest release tag directly from agent0ai/tuxee via GitHub CLI
+            TAG=$(gh release view --repo agent0ai/tuxee --json tagName -q .tagName)
           fi
           echo "Resolved tag: $TAG"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      # 3. Check out your builder repository
-      - name: Checkout patch repo
-        uses: actions/checkout@v4
-        with:
-          path: builder
-
-      # 4. Check out the exact upstream Tuxee release tag
+      # 3. Check out the exact upstream Tuxee release tag into ./src
       - name: Checkout upstream Tuxee
         uses: actions/checkout@v4
         with:
@@ -71,7 +65,7 @@ jobs:
           ref: ${{ steps.meta.outputs.tag }}
           path: src
 
-      # 5. Patch 32-bit int32 stat timestamps to int64 for 32-bit ARM compilation
+      # 4. Patch 32-bit int32 stat timestamps to int64 for 32-bit ARM compilation
       - name: Apply 32-bit time fix
         working-directory: src
         run: |
@@ -80,7 +74,7 @@ jobs:
           sed -i 's/stat\.Ctim\.Sec/int64(stat.Ctim.Sec)/g' internal/files/worker.go
           sed -i 's/stat\.Ctim\.Nsec/int64(stat.Ctim.Nsec)/g' internal/files/worker.go
 
-      # 6. Install Go (matching src/go.mod), Node.js, and Zig (bundled musl C compiler)
+      # 5. Install Go (matching src/go.mod), Node.js, and Zig (bundled musl C compiler)
       - name: Setup Go, Node, and Zig
         uses: actions/setup-go@v5
         with:
@@ -92,7 +86,7 @@ jobs:
         with:
           version: 0.13.0
 
-      # 7. Build web assets, static musl keeper.bin, and the versioned Tuxee armhf binary
+      # 6. Build web assets, static musl keeper.bin, and the versioned Tuxee armhf binary
       - name: Compile frontend, static keeper.bin, and tuxee
         working-directory: src
         run: |
@@ -131,13 +125,15 @@ jobs:
           go version -m "../${OUT}" | grep main.version
           (cd .. && sha256sum "${OUT}" > "${OUT}.sha256")
 
-      # 8. Publish the versioned binary and checksum to GitHub Releases
+      # 7. Publish the versioned binary and checksum to GitHub Releases
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: Tuxee ${{ steps.meta.outputs.tag }} (armhf)
-          body: ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin
-          files: |
-            tuxee-${{ steps.meta.outputs.tag }}-linux-armv7
-            tuxee-${{ steps.meta.outputs.tag }}-linux-armv7.sha256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OUT="tuxee-${{ steps.meta.outputs.tag }}-linux-armv7"
+          # Delete any existing release with the same tag so re-runs overwrite cleanly
+          gh release delete "${{ steps.meta.outputs.tag }}" --yes 2>/dev/null || true
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            "${OUT}" "${OUT}.sha256" \
+            --title "Tuxee ${{ steps.meta.outputs.tag }} (armhf)" \
+            --notes "ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin"
