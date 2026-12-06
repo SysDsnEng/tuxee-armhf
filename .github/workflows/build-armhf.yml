@@ -64,7 +64,11 @@ jobs:
           repository: agent0ai/tuxee
           ref: ${{ steps.meta.outputs.tag }}
           path: src
-
+          
+      # 3.5 Mark the repository as safe for Git inside the container
+      - name: Mark repository as safe for Git
+        run: |
+          git config --global --add safe.directory '*'
       # 4. Patch 32-bit int32 stat timestamps to int64 for 32-bit ARM compilation
       - name: Apply 32-bit time fix
         working-directory: src
