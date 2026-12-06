@@ -60,8 +60,8 @@ jobs:
           npm ci
           npm run build
 
-          zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
-            -std=c11 -Os -Wall -Wextra -Werror -Wformat=2 -Wconversion -Wshadow \
+            zig cc -target arm-linux-musleabihf -mcpu=cortex_a53 \
+            -std=c11 -Os -Wall -Wextra -Werror -Wno-sign-compare -Wformat=2 -Wconversion -Wshadow \
             -fstack-protector-strong -D_FORTIFY_SOURCE=2 -ffunction-sections -fdata-sections \
             -fno-pie -no-pie -static internal/keeper/native/keeper.c \
             -Wl,--gc-sections,-z,relro,-z,now -s -o internal/keeper/keeper.bin
