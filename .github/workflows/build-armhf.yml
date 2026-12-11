@@ -125,7 +125,8 @@ jobs:
             -o "../${OUT}" ./cmd/tuxee
 
           # Verify target architecture, embedded version string, and generate SHA-256 checksum
-          file "../${OUT}"
+          file "../${OUT}" | grep -q "ARM"
+          file "../${OUT}" | grep -q "32-bit"
           cd ..
           tar -czf "${OUT}.tar.gz" "${OUT}"
           sha256sum "${OUT}.tar.gz" > "${OUT}.tar.gz.sha256"
@@ -140,6 +141,7 @@ jobs:
           # Delete any existing release with the same tag so re-runs overwrite cleanly
           gh release delete "${{ steps.meta.outputs.tag }}" --repo "${{ github.repository }}" --yes 2>/dev/null || true
           gh release create "${{ steps.meta.outputs.tag }}" --repo "${{ github.repository }}" \
-             "${OUT}" "${OUT}.sha256" \
+             "${OUT}.tar.gz" "${OUT}.tar.gz.sha256" \
              --title "Tuxee ${{ steps.meta.outputs.tag }} (armhf)" \
              --notes "ARMv7 32-bit (armhf) build of agent0ai/tuxee ${{ steps.meta.outputs.tag }} with embedded static musl keeper.bin"
+
