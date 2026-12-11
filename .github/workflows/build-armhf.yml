@@ -126,7 +126,9 @@ jobs:
 
           # Verify target architecture, embedded version string, and generate SHA-256 checksum
           file "../${OUT}"
-          (cd .. && sha256sum "${OUT}" > "${OUT}.sha256")
+          cd ..
+          tar -czf "${OUT}.tar.gz" "${OUT}"
+          sha256sum "${OUT}.tar.gz" > "${OUT}.tar.gz.sha256"
 
 
       # 7. Publish the versioned binary and checksum to GitHub Releases
