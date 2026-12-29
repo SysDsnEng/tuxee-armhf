@@ -78,8 +78,8 @@ jobs:
           sed -i 's/stat\.Atim\.Nsec/int64(stat.Atim.Nsec)/g' internal/files/worker.go
           sed -i 's/stat\.Ctim\.Sec/int64(stat.Ctim.Sec)/g' internal/files/worker.go
           sed -i 's/stat\.Ctim\.Nsec/int64(stat.Ctim.Nsec)/g' internal/files/worker.go
-          # Fix 32-bit integer overflow for 1 << 52 in terminal state
-          sed -i 's/\b1 << 52\b/int64(1) << 52/g' internal/terminal/native_state.go
+          # Robustly match any spacing around 1 << 52 and cast to int64
+          sed -i 's/1[[:space:]]*<<[[:space:]]*52/int64(1) << 52/g' internal/terminal/native_state.go
 
       # 5. Install Go (matching src/go.mod), Node.js, and Zig (bundled musl C compiler)
       - name: Setup Go, Node, and Zig
